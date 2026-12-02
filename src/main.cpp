@@ -54,7 +54,7 @@ String extractJsonString(const String& json, const String& key) {
   if (end == -1) return "";
   return json.substring(start, end);
 }
-
+ 
 float extractJsonFloat(const String& json, const String& key) {
   String search = "\"" + key + "\":";
   int start = json.indexOf(search);

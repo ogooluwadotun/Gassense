@@ -1,0 +1,14 @@
+{
+	"folders": [
+		{
+			"path": "../../../../../WEB/school project"
+		},
+		{
+			"name": "Gassense",
+			"path": ".."
+		}
+	],
+	"settings": {
+		"liveServer.settings.multiRootWorkspaceName": "school project"
+	}
+}

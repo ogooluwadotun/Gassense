@@ -1,0 +1,123 @@
+#include <WiFi.h>
+#include <esp_wifi.h>
+#include <esp_now.h>
+#include <HTTPClient.h>
+
+const int PIN_TRIG = 17;
+const int PIN_ECHO = 16;
+const int BUZZER   = 21;
+const int LED_LINK = 2;  
+const int LED_WIFI = 4;  
+
+const char* WIFI_SSID = "TECNO SPARK 10 5G";
+const char* WIFI_PASS = "99999999";
+const char* DB_BASE   = "https://gassense-b67e3-default-rtdb.firebaseio.com";
+const float TANK_EMPTY_DIST_CM = 40.0;
+const float TANK_FULL_DIST_CM  = 5.0;
+String targetId = "g1";
+
+enum PacketType { MSG_HEARTBEAT, MSG_REQ_SNAPSHOT, MSG_RESP_SNAPSHOT };
+
+typedef struct __attribute__((packed)) {
+  uint8_t type;
+  float distance_cm;
+  float level_pct;
+  bool wifi_connected;
+} Packet;
+
+Packet outPacket;
+Packet inPacket;
+unsigned long lastLinkSeen = 0;
+
+float getDistanceCM() {
+  digitalWrite(PIN_TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(PIN_TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(PIN_TRIG, LOW);
+  long duration = pulseIn(PIN_ECHO, HIGH, 25000);
+  if (duration == 0) return -1.0;
+  return (duration * 0.0343) / 2.0;
+}
+
+void beep(int ms) {
+  digitalWrite(BUZZER, HIGH);
+  delay(ms);
+  digitalWrite(BUZZER, LOW);
+}
+
+void OnDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
+  memcpy(&inPacket, incomingData, sizeof(inPacket));
+  lastLinkSeen = millis();
+
+  if (!esp_now_is_peer_exist(mac)) {
+    esp_now_peer_info_t peerInfo = {};
+    memcpy(peerInfo.peer_addr, mac, 6);
+    peerInfo.channel = 0; // 0 defaults to the active hotspot channel
+    peerInfo.encrypt = false;
+    peerInfo.ifidx = WIFI_IF_STA; // CRITICAL: Routes ESP-NOW via the Station interface
+    esp_now_add_peer(&peerInfo);
+    Serial.println("\n[ESP-NOW] Remote Linked! Added to peer list.");
+  }
+
+  if (inPacket.type == MSG_REQ_SNAPSHOT) {
+    Serial.println("\n[ESP-NOW] Snapshot requested by Remote!");
+    beep(120);
+    float d = getDistanceCM();
+    float pct = (d > 0) ? constrain(((TANK_EMPTY_DIST_CM - d) / (TANK_EMPTY_DIST_CM - TANK_FULL_DIST_CM)) * 100.0, 0.0, 100.0) : 0.0;
+    
+    if (WiFi.status() == WL_CONNECTED) {
+      HTTPClient http;
+      String payload = "{\"level\":" + String(pct, 1) + ",\"distance_cm\":" + String(d, 1) + ",\"timestamp\":{\".sv\":\"timestamp\"}}";
+      http.begin(String(DB_BASE) + "/cylinders/" + targetId + "/current.json");
+      http.addHeader("Content-Type", "application/json");
+      http.PATCH(payload);
+      http.end();
+      
+      http.begin(String(DB_BASE) + "/cylinders/" + targetId + "/history.json");
+      http.addHeader("Content-Type", "application/json");
+      http.POST(payload);
+      http.end();
+    }
+
+    outPacket.type = MSG_RESP_SNAPSHOT;
+    outPacket.distance_cm = d;
+    outPacket.level_pct = pct;
+    outPacket.wifi_connected = (WiFi.status() == WL_CONNECTED);
+    esp_now_send(mac, (uint8_t *)&outPacket, sizeof(outPacket));
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_TRIG, OUTPUT);
+  pinMode(PIN_ECHO, INPUT);
+  pinMode(BUZZER, OUTPUT);
+  pinMode(LED_LINK, OUTPUT);
+  pinMode(LED_WIFI, OUTPUT);
+  digitalWrite(BUZZER, LOW);
+
+  WiFi.mode(WIFI_AP_STA);
+  Serial.println("[WIFI] Connecting to Hotspot...");
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  // CRITICAL FIX: Disable Modem Sleep so ESP-NOW doesn't drop packets
+  esp_wifi_set_ps(WIFI_PS_NONE); 
+  
+  Serial.printf("\n[WIFI] Connected! Hotspot is on Channel %d\n", WiFi.channel());
+  
+  if (esp_now_init() == ESP_OK) {
+    esp_now_register_recv_cb(OnDataRecv);
+  }
+  beep(50);
+}
+
+void loop() {
+  digitalWrite(LED_LINK, (millis() - lastLinkSeen < 3000) ? HIGH : (millis() / 250) % 2);
+  digitalWrite(LED_WIFI, (WiFi.status() == WL_CONNECTED) ? HIGH : (millis() / 250) % 2);
+}
